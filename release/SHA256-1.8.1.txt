@@ -1,0 +1,2 @@
+b9b6fb0fc5c2225d80a8aa3777098f61c043c2dcd4af7a54a882f9686f1cf323  daily-work-hours-1.8.1.apk
+c987880ba003734e8f99bde549fd784149c98f6baed876bdc3dffabab1ecc71d  daily-work-hours-web-1.8.1.zip

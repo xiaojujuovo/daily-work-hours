@@ -1,4 +1,4 @@
-import {units, validDate, DEFAULT_SETTINGS, normalizeDelayCategory, normalizeParty, validateDelay, validateDelayCategories, validateDelays} from './domain.js';
+import {delayPortion,delaySpan,units, validDate, DEFAULT_SETTINGS, normalizeDelayCategory, normalizeParty, validateDelay, validateDelayCategories, validateDelays} from './domain.js';
 
 // Abnormal (delay) hours are a separate log: they never feed into work hours or pay.
 export {normalizeDelayCategory, normalizeParty, validateDelay, validateDelayCategories, validateDelays};
@@ -17,7 +17,7 @@ export function removeDelay(list, id) {
   return list.filter(d=>d.id!==id);
 }
 export function delaysOn(list, date) {
-  return list.filter(d=>d.date===date).sort(byDate);
+  return list.filter(d=>d.date<=date && (d.endDate??d.date)>=date).sort(byDate);
 }
 // Most used first, then most recent, so frequent names stay one tap away.
 function suggestions(list, values) {
@@ -39,20 +39,28 @@ function group(entries, keys) {
   const map = new Map();
   for (const entry of entries) for (const name of keys(entry)) {
     const g = map.get(name) ?? {name,hours:0,count:0};
-    g.hours += units(entry.hours); g.count++;
+    g.hours += units(entry.hours,24*delaySpan(entry)); g.count++;
     map.set(name,g);
   }
   return [...map.values()].sort((a,b)=>b.hours-a.hours || b.count-a.count || a.name.localeCompare(b.name,'zh-CN')).map(g=>({...g,hours:toHours(g.hours)}));
 }
 export function monthlyDelays(list, month) {
   if (!/^\d{4}-\d{2}$/.test(month) || !validDate(`${month}-01`)) throw new Error('月份无效');
-  const entries = list.filter(d=>d.date.startsWith(`${month}-`)).sort(byDate);
+  const first=month+'-01';
+  const last=month+'-'+new Date(Date.UTC(Number(month.slice(0,4)),Number(month.slice(5)),0)).getUTCDate();
+  const entries=list.filter(d=>d.date<=last && (d.endDate??d.date)>=first).sort(byDate).map(d=>
+    d.endDate?{...d,hours:delayPortion(d,first,last)}:d);
+  const dates=new Set();
+  for(const d of entries){
+    for(let day=Number((d.date>first?d.date:first).slice(-2));day<=Number(((d.endDate??d.date)<last?(d.endDate??d.date):last).slice(-2));day++)
+      dates.add(month+'-'+String(day).padStart(2,'0'));
+  }
   return {
     month,
     entries,
     count: entries.length,
-    days: new Set(entries.map(d=>d.date)).size,
-    hours: toHours(entries.reduce((sum,d)=>sum+units(d.hours),0)),
+    days: dates.size, dates,
+    hours: toHours(entries.reduce((sum,d)=>sum+units(d.hours,24*delaySpan(d)),0)),
     byParty: group(entries, d=>d.parties.length?d.parties:[NO_PARTY]),
     byCategory: group(entries, d=>[d.category]),
     byDevice: group(entries, d=>[d.device||'未填写设备']),
@@ -74,7 +82,7 @@ export function delaySummaryText(delays, month) {
   if (s.byParty.some(g=>g.name!==NO_PARTY) && s.entries.some(d=>d.parties.length>1)) lines.push('（同一条记录有多个责任方时，时长分别计入每个责任方。）');
   lines.push('', '明细：');
   for (const d of s.entries) {
-    const head = [d.date.slice(5), d.orderNo&&`订单 ${d.orderNo}`, d.device].filter(Boolean).join(' ');
+    const head = [(d.endDate?d.date+" 至 "+d.endDate:d.date.slice(5)), d.orderNo&&`订单 ${d.orderNo}`, d.device].filter(Boolean).join(' ');
     const party = d.parties.length ? d.parties.join('、') : NO_PARTY;
     lines.push(`${head}｜${d.category}｜${party}｜${h(d.hours)}${d.note?`｜${d.note}`:''}`);
   }
@@ -83,9 +91,9 @@ export function delaySummaryText(delays, month) {
 export function delayCsv(entries) {
   const cell = v => `"${String(v).replace(/^[=+@\-]/,"'$&").replace(/"/g,'""')}"`;
   const sorted = [...entries].sort(byDate);
-  const total = toHours(sorted.reduce((sum,d)=>sum+units(d.hours),0));
+  const total = toHours(sorted.reduce((sum,d)=>sum+units(d.hours,24*delaySpan(d)),0));
   const rows = [['日期','订单号','设备名称','耽误时长（小时）','原因分类','责任方','情况说明'],
-    ...sorted.map(d=>[d.date,d.orderNo,d.device,d.hours,d.category,d.parties.join('、'),d.note]),
+    ...sorted.map(d=>[d.endDate?d.date+" 至 "+d.endDate:d.date,d.orderNo,d.device,d.hours,d.category,d.parties.join('、'),d.note]),
     ['合计','','',total,'','',`${sorted.length} 次`]];
   return '﻿'+rows.map(row=>row.map(cell).join(',')).join('\r\n');
 }

@@ -2,7 +2,7 @@ import React,{useEffect,useState} from 'react';
 import {Modal,Pressable,ScrollView,StyleSheet,Text,TextInput,View} from 'react-native';
 import type {DelayEntry} from './storage';
 import {DEFAULT_DELAY_CATEGORIES,NO_PARTY,delayCategoryOptions,delayCategoryUsage,delaysOn,knownDevices,knownOrders,knownParties,monthlyDelays,newDelayId,normalizeParty} from './delay-domain.js';
-import {validDate} from './domain';
+import {delayPortion,localDate,validDate} from './domain';
 
 const hours=(value:number)=>`${Number(value.toFixed(2))}h`;
 const errorText=(e:unknown)=>e instanceof Error?e.message:String(e);
@@ -22,6 +22,29 @@ function Input({label,value,onChange,placeholder,maxLength,number=false,multilin
   <TextInput accessibilityLabel={label} value={value} onChangeText={onChange} placeholder={placeholder} placeholderTextColor="#a4afa9" maxLength={maxLength} keyboardType={number?'decimal-pad':'default'} multiline={multiline} onSubmitEditing={onSubmit} blurOnSubmit={!onSubmit} style={[s.input,multiline&&s.multiline]}/>
  </View>;
 }
+function RangeDatePicker({label,value,minimum,onChange}:{label:string;value:string;minimum?:string;onChange:(date:string)=>void}) {
+ const [open,setOpen]=useState(false);
+ const [month,setMonth]=useState('');
+ const first=new Date(month+'-01T12:00:00');
+ const count=new Date(first.getFullYear(),first.getMonth()+1,0).getDate();
+ const offset=(first.getDay()+6)%7;
+ const navigate=(step:number)=>{
+  const next=new Date(first.getFullYear(),first.getMonth()+step,1);
+  setMonth(localDate(next).slice(0,7));
+ };
+ return <View style={s.field}>
+  <Action text={label+'　'+value} onPress={()=>{setMonth((value||localDate()).slice(0,7));setOpen(!open);}}/>
+  {open&&<><View style={s.heading}><Action text="上月" disabled={!!minimum&&month<=minimum.slice(0,7)} onPress={()=>navigate(-1)}/><Text>{month}</Text><Action text="下月" onPress={()=>navigate(1)}/></View>
+   <View style={{flexDirection:'row',flexWrap:'wrap'}}>{['一','二','三','四','五','六','日'].map(w=><Text key={w} style={{width:'14.28%',textAlign:'center'}}>{w}</Text>)}
+   {Array.from({length:offset+count},(_,i)=>{
+    const day=i-offset+1,date=month+'-'+String(day).padStart(2,'0');
+    const disabled=day<1||!!minimum&&date<minimum;
+    return <Pressable key={i} accessibilityRole="button" accessibilityLabel={day>0?date:undefined} disabled={disabled}
+     style={{width:'14.28%',alignItems:'center',paddingVertical:9,backgroundColor:date===value?'#d4eee2':'transparent',opacity:disabled ? 0.3 : 1}}
+     onPress={()=>{onChange(date);setOpen(false);}}><Text>{day>0?day:''}</Text></Pressable>;
+   })}</View></>}
+ </View>;
+}
 function Suggestions({values,current,onPick}:{values:string[];current:string;onPick:(value:string)=>void}) {
  const text=current.trim();
  const shown=values.filter(v=>v!==text&&(!text||v.includes(text))).slice(0,6);
@@ -34,12 +57,12 @@ function splitParties(text:string) {
 
 export type DelayDraft={entry?:DelayEntry;date:string};
 export function DelayEditor({draft,delays,categories,busy,onClose,onSave,onDelete}:{draft:DelayDraft|null;delays:DelayEntry[];categories:string[];busy:boolean;onClose:()=>void;onSave:(entry:DelayEntry)=>Promise<void>;onDelete:(entry:DelayEntry)=>Promise<boolean>}) {
- const [date,setDate]=useState(''),[orderNo,setOrderNo]=useState(''),[device,setDevice]=useState(''),[value,setValue]=useState(''),[category,setCategory]=useState<string|null>(null);
+ const [date,setDate]=useState(''),[endDate,setEndDate]=useState(''),[orderNo,setOrderNo]=useState(''),[device,setDevice]=useState(''),[value,setValue]=useState(''),[category,setCategory]=useState<string|null>(null);
  const [parties,setParties]=useState<string[]>([]),[partyInput,setPartyInput]=useState(''),[note,setNote]=useState(''),[feedback,setFeedback]=useState('');
  useEffect(()=>{
   if(!draft)return;
   const e=draft.entry;
-  setDate(e?.date??draft.date);setOrderNo(e?.orderNo??'');setDevice(e?.device??'');setValue(e?String(e.hours):'');
+  setDate(e?.date??draft.date);setEndDate(e?.endDate??e?.date??draft.date);setOrderNo(e?.orderNo??'');setDevice(e?.device??'');setValue(e?String(e.hours):'');
   setCategory(e?.category??null);setParties(e?.parties??[]);setPartyInput('');setNote(e?.note??'');setFeedback('');
  },[draft]);
  useEffect(()=>setFeedback(''),[date,value,category,parties]);
@@ -58,7 +81,7 @@ export function DelayEditor({draft,delays,categories,busy,onClose,onSave,onDelet
    const text=value.trim();
    if(!/^\d+(\.\d{1,2})?$/.test(text))throw new Error('耽误时长请填写大于 0 的小时数，最多两位小数');
    const finalParties=partyText?addParties(partyInput):parties;
-   await onSave({id:draft?.entry?.id??newDelayId(),date:date.trim(),orderNo,device,hours:Number(text),category,parties:finalParties,note});
+   await onSave({id:draft?.entry?.id??newDelayId(),date:date.trim(),endDate:endDate.trim(),orderNo,device,hours:Number(text),category,parties:finalParties,note});
   }catch(e){setFeedback(errorText(e));}
  };
  const remove=async()=>{
@@ -68,12 +91,13 @@ export function DelayEditor({draft,delays,categories,busy,onClose,onSave,onDelet
  return <Modal visible={draft!==null} transparent animationType="fade" onRequestClose={()=>{if(!busy)onClose();}}><View style={s.overlay}><View style={s.dialog} accessibilityViewIsModal>
   <View style={s.heading}><View style={{flex:1}}><Text style={s.title}>{draft?.entry?'修改异常工时':'记录异常工时'}</Text><Text style={s.hint}>只单独记账，不计入当天工时和工资</Text></View><Action text="关闭" disabled={busy} onPress={onClose}/></View>
   <ScrollView style={{flexShrink:1}} contentContainerStyle={s.content} keyboardShouldPersistTaps="handled">
-   <Input label="日期" value={date} onChange={setDate} placeholder="YYYY-MM-DD" maxLength={10}/>
+   <RangeDatePicker label="开始日期" value={date} onChange={v=>{if(endDate===date||endDate<v)setEndDate(v);setDate(v);}}/>
+   <RangeDatePicker label="结束日期" value={endDate} minimum={date} onChange={setEndDate}/>
    <Input label="订单号（选填）" value={orderNo} onChange={setOrderNo} placeholder="例如：SO-2026-118" maxLength={50}/>
    <Suggestions values={knownOrders(delays)} current={orderNo} onPick={setOrderNo}/>
    <Input label="设备名称（选填）" value={device} onChange={setDevice} placeholder="例如：3 号线码垛机" maxLength={50}/>
    <Suggestions values={knownDevices(delays)} current={device} onPick={setDevice}/>
-   <Input label="耽误时长（小时）" value={value} onChange={setValue} number placeholder="例如：2.5"/>
+   <Input label="期间总时长（小时，按自然日均分）" value={value} onChange={setValue} number placeholder="例如：2.5"/>
    <View style={s.chips}>{[0.5,1,2,3,4,8].map(h=><Chip key={h} text={`${h}h`} label={`耽误 ${h} 小时`} active={value===String(h)} onPress={()=>setValue(String(h))}/>)}</View>
    <View style={s.field}><Text style={s.label}>原因分类</Text><View style={s.chips}>{delayCategoryOptions(categories,draft?.entry?.category).map((c:string)=><Chip key={c} text={c} active={category===c} onPress={()=>setCategory(c)}/>)}</View><Text style={s.hint}>分类可在「设置 → 异常工时原因分类」中修改</Text></View>
    <View style={s.field}>
@@ -94,7 +118,7 @@ export function DelayEditor({draft,delays,categories,busy,onClose,onSave,onDelet
 }
 
 function EntryRow({entry,onEdit,showDate=false}:{entry:DelayEntry;onEdit:(entry:DelayEntry)=>void;showDate?:boolean}) {
- const head=[showDate&&entry.date,entry.orderNo&&`订单 ${entry.orderNo}`,entry.device].filter(Boolean).join(' · ');
+ const head=[entry.endDate?entry.date+" 至 "+entry.endDate:showDate&&entry.date,entry.orderNo&&`订单 ${entry.orderNo}`,entry.device].filter(Boolean).join(' · ');
  return <Pressable accessibilityRole="button" accessibilityLabel={`${head||'异常工时'}，${entry.category}，${hours(entry.hours)}，点击修改`} onPress={()=>onEdit(entry)} style={s.entry}>
   <View style={s.entryHeading}><Text style={s.entryTitle} numberOfLines={1}>{head||entry.category}</Text><Text style={s.entryHours}>{hours(entry.hours)}</Text></View>
   <View style={s.chips}><Text style={s.tag}>{entry.category}</Text>{(entry.parties.length?entry.parties:[NO_PARTY]).map(p=><Text key={p} style={[s.tag,s.partyTag]}>{p}</Text>)}</View>
@@ -105,7 +129,7 @@ function EntryRow({entry,onEdit,showDate=false}:{entry:DelayEntry;onEdit:(entry:
 export function DelayDay({date,delays,busy,onAdd,onEdit}:{date:string;delays:DelayEntry[];busy:boolean;onAdd:()=>void;onEdit:(entry:DelayEntry)=>void}) {
  const valid=validDate(date);
  const entries:DelayEntry[]=valid?delaysOn(delays,date):[];
- const total=entries.reduce((sum,e)=>sum+e.hours,0);
+ const total=entries.reduce((sum,e)=>sum+delayPortion(e,date,date),0);
  return <View style={s.card}>
   <View style={s.entryHeading}><Text style={s.sectionTitle}>异常工时</Text>{entries.length>0&&<Text style={s.entryHours}>{hours(total)}</Text>}</View>
   <Text style={s.hint}>调试时因设备、接线、缺料等原因耽误的时间。单独记录，不影响当天工时。</Text>
@@ -137,7 +161,7 @@ export function DelayMonthly({month,delays,busy,onAdd,onEdit,onCopy,onExport}:{m
    <GroupList title="按设备" groups={summary.byDevice}/>
    {summary.entries.some((e:DelayEntry)=>e.parties.length>1)&&<Text style={s.hint}>一条记录有多个责任方时，时长分别计入每个责任方。</Text>}
    <Text style={s.label}>明细{summary.count>5&&!expanded?`（最近 5 条，共 ${summary.count} 条）`:''}</Text>
-   {[...shown].reverse().map((e:DelayEntry)=><EntryRow key={e.id} entry={e} showDate onEdit={onEdit}/>)}
+   {[...shown].reverse().map((e:DelayEntry)=><EntryRow key={e.id} entry={e} showDate onEdit={()=>onEdit(delays.find(original=>original.id===e.id)!)}/>)}
    {summary.count>5&&<Action text={expanded?'收起明细':`展开全部 ${summary.count} 条`} onPress={()=>setExpanded(!expanded)}/>}
   </>}
   <Action text="＋ 补记异常工时" disabled={busy} onPress={onAdd}/>

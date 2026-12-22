@@ -127,6 +127,21 @@ export function validateDelayCategories(list) {
 export function normalizeParty(value) {
   return String(value ?? '').trim().replace(/\s+/g,' ');
 }
+export function dayIndex(date) {
+  return Date.parse(date+'T00:00:00Z') / 86400000;
+}
+export function delaySpan(entry) {
+  return dayIndex(entry.endDate??entry.date)-dayIndex(entry.date)+1;
+}
+// Whole hundredths are distributed evenly; earlier dates receive the remainder.
+export function delayPortion(entry, from, through) {
+  const days=delaySpan(entry), total=units(entry.hours,days*24);
+  const start=dayIndex(entry.date);
+  const left=Math.max(0,dayIndex(from)-start), right=Math.min(days,dayIndex(through)-start+1);
+  if(right<=left)return 0;
+  const remainder=total%days;
+  return ((right-left)*Math.floor(total/days)+Math.max(0,Math.min(right,remainder)-left))/100;
+}
 export function validateDelay(entry, migrateLegacy = true) {
   if (!entry || typeof entry!=='object') throw new Error('异常工时记录格式无效');
   if (typeof entry.id!=='string' || !entry.id || entry.id.length>100) throw new Error('异常工时编号无效');
@@ -135,7 +150,8 @@ export function validateDelay(entry, migrateLegacy = true) {
     if (typeof entry[key]!=='string' || entry[key].length>max) throw new Error(`${label}最多 ${max} 字`);
   }
   if (typeof entry.hours!=='number') throw new Error('耽误时长必须是数字');
-  if (units(entry.hours)===0) throw new Error('耽误时长需大于 0 小时');
+  if (entry.endDate!==undefined && (typeof entry.endDate!=='string'||!validDate(entry.endDate)||entry.endDate<entry.date)) throw new Error('结束日期必须有效且不能早于开始日期');
+  if (units(entry.hours,delaySpan(entry)*24)===0) throw new Error('耽误时长需大于 0 小时');
   const category = migrateLegacy && Object.hasOwn(LEGACY_DELAY_CATEGORIES,entry.category) ? LEGACY_DELAY_CATEGORIES[entry.category] : entry.category;
   if (!validCategory(category)) throw new Error('请选择原因分类');
   if (!Array.isArray(entry.parties) || entry.parties.length>DELAY_LIMITS.parties) throw new Error(`责任方最多 ${DELAY_LIMITS.parties} 个`);
@@ -145,20 +161,28 @@ export function validateDelay(entry, migrateLegacy = true) {
     if (seen.has(party)) throw new Error('责任方不能重复');
     seen.add(party);
   }
-  return {id:entry.id,date:entry.date,orderNo:entry.orderNo.trim(),device:entry.device.trim(),hours:entry.hours,category,parties:[...entry.parties],note:entry.note.trim()};
+  return {id:entry.id,date:entry.date,...(entry.endDate && entry.endDate!==entry.date?{endDate:entry.endDate}:{}),orderNo:entry.orderNo.trim(),device:entry.device.trim(),hours:entry.hours,category,parties:[...entry.parties],note:entry.note.trim()};
 }
 export function validateDelays(list, migrateLegacy = true) {
   if (!Array.isArray(list) || list.length>DELAY_LIMITS.entries) throw new Error('异常工时记录格式无效');
-  const ids = new Set(), perDay = new Map();
-  return list.map(item=>{
+  const ids = new Set(), changes = new Map();
+  const change=(day,value)=>changes.set(day,(changes.get(day)??0)+value);
+  const entries=list.map(item=>{
     const entry = validateDelay(item, migrateLegacy);
     if (ids.has(entry.id)) throw new Error('异常工时编号重复');
     ids.add(entry.id);
-    const sum = (perDay.get(entry.date) ?? 0) + units(entry.hours);
-    if (sum>2400) throw new Error(`${entry.date} 的异常工时合计不能超过 24 小时`);
-    perDay.set(entry.date,sum);
+    const start=dayIndex(entry.date), days=delaySpan(entry), total=units(entry.hours,days*24);
+    const base=Math.floor(total/days), extra=total%days;
+    change(start,base); change(start+days,-base);
+    if(extra){change(start,1);change(start+extra,-1);}
     return entry;
   });
+  let running=0;
+  for(const day of [...changes.keys()].sort((a,b)=>a-b)){
+    running+=changes.get(day);
+    if(running>2400)throw new Error('当天异常工时合计不能超过 24 小时');
+  }
+  return entries;
 }
 export function parseBackup(text) {
   const data = JSON.parse(text);

@@ -27,7 +27,7 @@ function Button({text,onPress,secondary=false,disabled=false}:{text:string;onPre
 function Field({label,value,onChange,number=false,placeholder,maxLength}:{label:string;value:string;onChange:(v:string)=>void;number?:boolean;placeholder?:string;maxLength?:number}) {return <View style={styles.field}><Text style={styles.label}>{label}</Text><TextInput accessibilityLabel={label} value={value} onChangeText={onChange} keyboardType={number?'decimal-pad':'default'} placeholder={placeholder} maxLength={maxLength} style={styles.input}/></View>;}
 function DayPicker({days,onChange,allowed=[0,1,2,3,4,5,6]}:{days:number[];onChange:(days:number[])=>void;allowed?:number[]}) {return <View style={styles.dayRow}>{[1,2,3,4,5,6,0].map(d=><Pressable key={d} accessibilityRole="checkbox" disabled={!allowed.includes(d)} accessibilityState={{checked:days.includes(d),disabled:!allowed.includes(d)}} aria-checked={days.includes(d)} accessibilityLabel={`星期${weekdays[d]}`} onPress={()=>onChange(days.includes(d)?days.filter(v=>v!==d):[...days,d])} style={[styles.day,days.includes(d)&&styles.dayActive,!allowed.includes(d)&&{opacity:.3}]}><Text style={{color:days.includes(d)?'#fff':'#64736e'}}>{weekdays[d]}</Text></Pressable>)}</View>;}
 
-function MonthCalendar({month,records,delayDates,onOpen}:{month:string;records:RecordEntry[];delayDates:Set<string>;onOpen:(date:string)=>void}) {
+function MonthCalendar({month,records,workdays,delays,onOpen}:{workdays:number[];month:string;records:RecordEntry[];delays:DelayEntry[];onOpen:(date:string)=>void}) {
  const [year,monthNumber]=month.split('-').map(Number);
  const first=new Date(year,monthNumber-1,1,12);
  const offset=(first.getDay()+6)%7;
@@ -44,21 +44,25 @@ function MonthCalendar({month,records,delayDates,onOpen}:{month:string;records:R
    if(day===null)return <View key={column} style={styles.calendarBlank}/>;
    const date=`${month}-${String(day).padStart(2,'0')}`;
    const record=byDate.get(date);
+   const activeDelays=delays.filter(d=>d.date<=date && (d.endDate??d.date)>=date);
+   const spans=activeDelays.filter(d=>d.endDate&&d.date!==d.endDate);
+   const delayMark=spans.some(d=>d.date===date)?'异始':spans.some(d=>d.endDate===date)?'异末':spans.length?'异续':'异';
    const rest=record?.total===0;
-   const color=record?(rest?'#367bc4':record.total>8?'#d64c4c':record.total===8?'#218259':'#a87512'):'#a4afa9';
-   const state=record?(rest?'休息':record.total>8?'加班':record.total===8?'正常工时':'早退'):'未记录';
-   const mark=record?(rest?'休':record.total>8?'加':record.total===8?'正':'早'):'';
-   const markColor=rest?'#a6c7ee':record?.total===8?'#b7dec7':(record?.total??0)>8?'#efb7b7':'#ead081';
-   return <Pressable key={column} accessibilityRole="button" accessibilityLabel={`${date}，${rest?'休息日，':''}${record?`${record.total}小时，`:''}${state}，${delayDates.has(date)?'有异常工时，':''}点击记录或修改`} onPress={()=>onOpen(date)} style={({pressed})=>[styles.calendarDay,rest&&styles.calendarRest,date===today&&styles.calendarToday,pressed&&{opacity:.65}]}>
+   const overtime=!!record && record.total>0 && (record.total>8 || !workdays.includes((first.getDay()+day-1)%7));
+   const color=record?(rest?'#367bc4':overtime?'#d64c4c':record.total===8?'#218259':'#a87512'):'#a4afa9';
+   const state=record?(rest?'休息':overtime?'加班':record.total===8?'正常工时':'早退'):'未记录';
+   const mark=record?(rest?'休':overtime?'加':record.total===8?'正':'早'):'';
+   const markColor=rest?'#a6c7ee':overtime?'#efb7b7':record?.total===8?'#b7dec7':'#ead081';
+   return <Pressable key={column} accessibilityRole="button" accessibilityLabel={`${date}，${rest?'休息日，':''}${record?`${record.total}小时，`:''}${state}，${activeDelays.length?'有异常工时，':''}点击记录或修改`} onPress={()=>onOpen(date)} style={({pressed})=>[styles.calendarDay,rest&&styles.calendarRest,date===today&&styles.calendarToday,pressed&&{opacity:.65}]}>
     {!!mark&&<Text accessible={false} style={[styles.restMark,{color:markColor}]}>{mark}</Text>}
-    {delayDates.has(date)&&<Text accessible={false} style={styles.delayMark}>异</Text>}
+    {activeDelays.length>0&&<Text accessible={false} style={styles.delayMark}>{delayMark}</Text>}
     <Text style={[styles.calendarDate,rest&&{color:'#285c94'}]}>{day}</Text>
     <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={.7} style={[styles.calendarHours,{color}]}>{record?`${record.total}h`:'—'}</Text>
     {date===today&&<View style={styles.todayDot}/>}
    </Pressable>;
   })}</View>)}
-  <View style={styles.calendarLegend}>{[['#d64c4c','加 >8h'],['#218259','正 8h'],['#a87512','早 <8h'],['#367bc4','休 0h']].map(([color,text])=><View key={text} style={styles.legendItem}><View style={[styles.legendDot,{backgroundColor:color}]}/><Text style={styles.legendText}>{text}</Text></View>)}</View>
-  <Text style={styles.calendarHint}>0h 蓝色休息格 · 未记录显示 — · 左上角「异」表示有异常工时 · 点击日期记工时</Text>
+  <View style={styles.calendarLegend}>{[['#d64c4c','加班'],['#218259','正 8h'],['#a87512','早 <8h'],['#367bc4','休 0h']].map(([color,text])=><View key={text} style={styles.legendItem}><View style={[styles.legendDot,{backgroundColor:color}]}/><Text style={styles.legendText}>{text}</Text></View>)}</View>
+  <Text style={styles.calendarHint}>0h 蓝色休息格 · 未记录显示 — · 异始、异续、异末表示异常时段的起止与延续 · 点击日期记工时</Text>
  </View>;
 }
 
@@ -285,7 +289,7 @@ export default function App() {
   {tab==='stats'&&<>
    <Button text="月度对比 · 查看两个月的变化" secondary onPress={()=>setComparisonOpen(true)}/>
    <View style={[styles.card,styles.calendarCard]}><View style={styles.calendarHeading}><Text style={styles.sectionTitle}>工时月历</Text><Text style={styles.calendarSubtitle}>把每一天，看得清清楚楚</Text></View><View style={styles.monthRow}><Button text="‹ 上月" secondary onPress={()=>{const d=new Date(`${month}-01T12:00:00`);d.setMonth(d.getMonth()-1);setMonth(localDate(d).slice(0,7));}}/><Text style={styles.month}>{month.replace('-',' 年 ')} 月</Text><Button text="下月 ›" secondary onPress={()=>{const d=new Date(`${month}-01T12:00:00`);d.setMonth(d.getMonth()+1);setMonth(localDate(d).slice(0,7));}}/></View>
-    <MonthCalendar month={month} records={monthly} delayDates={new Set(monthlyDelays(data.delays,month).entries.map((d:DelayEntry)=>d.date))} onOpen={day=>{loadEditor(day);setTab('record');}}/>
+    <MonthCalendar month={month} records={monthly} workdays={data.settings.workdays} delays={data.delays} onOpen={day=>{loadEditor(day);setTab('record');}}/>
    </View>
    <View style={styles.card}><Text style={styles.sectionTitle}>本月合计</Text>
     <Text style={styles.statTotal}>{Number(sums.reduce((a,b)=>a+b,0).toFixed(2))} <Text style={styles.statUnit}>小时 / {monthly.length} 天</Text></Text>

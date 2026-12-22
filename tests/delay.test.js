@@ -125,3 +125,14 @@ test('自定义英文分类和特殊名称可保存、改名并备份往返',()=
  const {renames}=readDelayCategories([{original:'__proto__',name:'新名称'}]);
  assert.equal(renameDelayCategories([delay('special','2026-11-19',1,'__proto__')],renames)[0].category,'新名称');
 });
+
+test('跨月异常按自然日分摊，范围重叠时校验单日上限',()=>{
+ const range={...delay('span','2026-11-30',30.01),endDate:'2026-12-02'};
+ const rows=saveDelay([],range);
+ const nov=monthlyDelays(rows,'2026-11'), dec=monthlyDelays(rows,'2026-12');
+ assert.equal(nov.hours,10.01);assert.equal(dec.hours,20);assert.equal(dec.days,2);
+ assert.deepEqual(delaysOn(rows,'2026-12-01'),[range]);
+ assert.throws(()=>saveDelay(rows,delay('over','2026-12-01',15)),/24/);
+ assert.throws(()=>validateDelay({...range,endDate:'2026-11-29'}));
+ assert.deepEqual(parseBackup(JSON.stringify({version:1,settings:DEFAULT_SETTINGS,records:[],delays:rows})).delays,rows);
+});
